@@ -26,6 +26,8 @@ SHOW_REFERENCE = os.environ.get("FRAMING_SHOW_REFERENCE", "0") == "1"
 # Batches coded blind (04_documents/prereg_gold3.md, section 3): peer notes are visible to every coder,
 # so for these batches they are neither shown nor accepted.
 NO_PEER_NOTES_BATCHES = {"GOLD3", "REVIEW"}
+# Finished batches still in the corpus but left out of the default filter (they can be ticked back on).
+DEFAULT_HIDDEN_BATCHES = {"ARB"}
 CORPUS_FILE = os.path.join(_BASE, "label1_set_v2.csv")
 _CORPUS_FALLBACK = os.path.join(
     _BASE, "..", "01_data", "06_validation_sets", "04_validation_set_v2", "label1_set_v2.csv"
@@ -320,7 +322,8 @@ def main():
         parties = sorted(corpus["party"].dropna().astype(str).unique().tolist())
         candidates = sorted(corpus["candidate"].dropna().astype(str).unique().tolist())
         stypes = sorted(corpus["source_type"].dropna().astype(str).unique().tolist())
-        pf = st.multiselect("政黨", parties, default=parties)
+        default_parties = [p for p in parties if p not in DEFAULT_HIDDEN_BATCHES] or parties
+        pf = st.multiselect("政黨", parties, default=default_parties)
         cf = st.multiselect("候選人/發言主體", candidates, default=candidates)
         sf = st.multiselect("來源類型", stypes, default=stypes)
         display_df = corpus[
