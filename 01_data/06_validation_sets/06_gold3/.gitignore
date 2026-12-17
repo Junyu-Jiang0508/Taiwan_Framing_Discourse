@@ -1,0 +1,5 @@
+# Kept out of the public repo until gold3 is opened (prereg_gold3.md, 2.3): they reveal the sampling strata or the old gold labels.
+*do_not_show*
+legacy_gold139.csv
+# duplicate of the GOLD3 rows appended to 05_annotation_app/label1_set_v2.csv
+GOLD3_batch1_app.csv
