@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import os
+import re
 from typing import Any
 
 try:
@@ -18,6 +19,21 @@ except ImportError:
 import pandas as pd
 import streamlit as st
 from supabase import Client, create_client
+
+# Display-only conversion to Simplified characters (OpenCC tw2s: character level, no vocabulary substitution).
+# The corpus and codebook files stay in Traditional; stored labels are ids, so nothing saved changes.
+try:
+    from opencc import OpenCC
+
+    _TO_SIMPLIFIED = OpenCC("tw2s")
+except Exception:  # package missing: show the original script rather than fail
+    _TO_SIMPLIFIED = None
+
+
+def to_simplified(s: Any) -> Any:
+    if _TO_SIMPLIFIED is None or not isinstance(s, str):
+        return s
+    return _TO_SIMPLIFIED.convert(s)
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
 # Reference (gold) labels are hidden from coders unless explicitly enabled for post-hoc review:
@@ -119,19 +135,69 @@ def load_corpus(stamp: tuple) -> pd.DataFrame:
     path = stamp[0]
     df = pd.read_csv(path, dtype={"id": "Int64"})
     df = df.rename(columns=lambda c: c.strip() if isinstance(c, str) else c)
+    # what coders read; the original `sentence` column is kept for the export
+    df["sentence_display"] = df["sentence"].map(lambda s: to_simplified(html.unescape(s)) if isinstance(s, str) else s)
     return df.reset_index(drop=True)
+
+
+def _simplify_guide(df: pd.DataFrame) -> pd.DataFrame:
+    for col in df.columns:
+        if col != "label_id" and (pd.api.types.is_object_dtype(df[col]) or pd.api.types.is_string_dtype(df[col])):
+            df[col] = df[col].map(to_simplified)
+    return df
 
 
 @st.cache_data
 def load_l1_guide() -> pd.DataFrame:
     path = _first_existing(_L1_BUNDLE, _L1_MONO)
-    return pd.read_csv(path)
+    return _simplify_guide(pd.read_csv(path))
 
 
 @st.cache_data
 def load_l2_guide() -> pd.DataFrame:
     path = _first_existing(_L2_BUNDLE, _L2_MONO)
-    return pd.read_csv(path)
+    return _simplify_guide(pd.read_csv(path))
+
+
+_SEGMENT_TAG = re.compile(r"【(前文|本句|後文|后文)[^】]*】")
+
+
+def split_context(text: str) -> tuple[str, str, str] | None:
+    """Split a 【前文…】【本句…】【後文…】 item into (prev, target, next); None for any other layout."""
+    parts = _SEGMENT_TAG.split(text)
+    if len(parts) < 3 or parts[0].strip():
+        return None
+    seg = {("後文" if tag == "后文" else tag): body.strip() for tag, body in zip(parts[1::2], parts[2::2])}
+    if not seg.get("本句"):
+        return None
+    return seg.get("前文", ""), seg["本句"], seg.get("後文", "")
+
+
+def _html_text(s: str) -> str:
+    # escape HTML; keep markdown from seeing $ (math) or blank lines (which would end the HTML block)
+    return html.escape(s).replace("$", "&#36;").replace("\n", "<br>")
+
+
+def render_item(text: str) -> None:
+    """Context in small grey type; the sentence to code large, bold and boxed."""
+    parts = split_context(text) if isinstance(text, str) else None
+    if parts is None:
+        st.info(text)
+        return
+    prev, target, nxt = (_html_text(p) for p in parts)
+    ctx = "color:#6b7280;font-size:0.95rem;line-height:1.75;margin:0.3rem 0 0.6rem 0;"
+    tag = "font-size:0.8rem;font-weight:700;letter-spacing:0.04em;"
+    out = []
+    if prev:
+        out.append(f'<div style="{ctx}"><span style="{tag}">前文（仅供语境）</span><br>{prev}</div>')
+    out.append(
+        '<div style="background:#FFF3BF;border-left:8px solid #F08C00;border-radius:8px;padding:1rem 1.25rem;'
+        'margin:0.6rem 0;color:#1a1a1a;font-size:1.4rem;line-height:1.9;font-weight:600;">'
+        f'<div style="{tag}color:#B35C00;margin-bottom:0.3rem;">▶ 本句（请标注）</div>{target}</div>'
+    )
+    if nxt:
+        out.append(f'<div style="{ctx}"><span style="{tag}">后文（仅供语境）</span><br>{nxt}</div>')
+    st.markdown("".join(out), unsafe_allow_html=True)
 
 
 def _l1_option_label(row: pd.Series) -> str:
@@ -165,7 +231,7 @@ def load_my_framing_rows(annotator_id: str) -> dict[str, dict[str, Any]]:
             }
         return out
     except Exception as e:
-        st.error(f"無法載入標註：{e}")
+        st.error(f"无法载入标注：{e}")
         return {}
 
 
@@ -200,7 +266,7 @@ def load_peer_notes(utterance_id: int) -> list[dict]:
         )
         return list(r.data or [])
     except Exception as e:
-        st.warning(f"無法載入互助筆記：{e}")
+        st.warning(f"无法载入互助笔记：{e}")
         return []
 
 
@@ -238,30 +304,30 @@ def build_export_csv(corpus: pd.DataFrame, my_rows: dict[str, dict[str, Any]], a
 
 
 def main():
-    st.set_page_config(page_title="Taiwan Framing 標註", layout="wide")
-    st.title("台灣選舉論述 Framing 標註（L1 / L2）")
+    st.set_page_config(page_title="Taiwan Framing 标注", layout="wide")
+    st.title("台湾选举论述 Framing 标注（L1 / L2）")
 
     if _resolve_supabase_creds() is None:
-        with st.expander("除錯：Streamlit 是否載入 Secrets？（不顯示金鑰內容）"):
+        with st.expander("除错：Streamlit 是否载入 Secrets？（不显示金钥内容）"):
             try:
                 top = list(st.secrets.keys()) if hasattr(st.secrets, "keys") else []
-                st.write("`st.secrets` 頂層鍵：", top)
+                st.write("`st.secrets` 顶层键：", top)
                 if "supabase" in st.secrets:
                     sub = st.secrets["supabase"]
                     sk = list(sub.keys()) if hasattr(sub, "keys") else []
-                    st.write("`[supabase]` 子鍵：", sk)
-                    st.caption("應至少含 `url` 與 `key`（全小寫）。")
+                    st.write("`[supabase]` 子键：", sk)
+                    st.caption("应至少含 `url` 与 `key`（全小写）。")
             except Exception as ex:
-                st.write("讀取失敗：", ex)
+                st.write("读取失败：", ex)
         st.error(
             "找不到 Supabase 的 `url` / `key`。\n\n"
             "**Streamlit Cloud：**\n"
-            "1) 已部署後到 **App 右上角 ⋮ → Settings → Secrets**（或部署時 Advanced settings）貼上 TOML，按 **Save**。\n"
-            "2) **Manage app → ⋮ → Reboot app**，Secrets 才會進到執行環境。\n"
-            "3) **Python 版本**請改選 **3.12** 或 **3.11**（勿用 3.14 預覽版，易與套件不相容）。\n"
-            "4) `key` 請從 Supabase **Project Settings → API** **完整複製**（`sb_publishable_...` 或 `eyJ...` anon 皆可）；"
-            "避免手打，以免 `0`/`O` 打錯。\n\n"
-            "**本機：** `05_annotation_app/.streamlit/secrets.toml` 同上格式，或設 `SUPABASE_URL` / `SUPABASE_KEY`。"
+            "1) 已部署后到 **App 右上角 ⋮ → Settings → Secrets**（或部署时 Advanced settings）贴上 TOML，按 **Save**。\n"
+            "2) **Manage app → ⋮ → Reboot app**，Secrets 才会进到执行环境。\n"
+            "3) **Python 版本**请改选 **3.12** 或 **3.11**（勿用 3.14 预览版，易与套件不相容）。\n"
+            "4) `key` 请从 Supabase **Project Settings → API** **完整复制**（`sb_publishable_...` 或 `eyJ...` anon 皆可）；"
+            "避免手打，以免 `0`/`O` 打错。\n\n"
+            "**本机：** `05_annotation_app/.streamlit/secrets.toml` 同上格式，或设 `SUPABASE_URL` / `SUPABASE_KEY`。"
         )
         st.stop()
 
@@ -270,15 +336,15 @@ def main():
         _ = _first_existing(_L2_BUNDLE, _L2_MONO)
     except FileNotFoundError:
         st.error(
-            "找不到 L1/L2 codebook。獨立部署請確認 `codebooks/` 內含兩個 CSV；"
-            "或在完整專案中執行以使用 `01_data/05_labels_guidance/`。"
+            "找不到 L1/L2 codebook。独立部署请确认 `codebooks/` 内含两个 CSV；"
+            "或在完整专案中执行以使用 `01_data/05_labels_guidance/`。"
         )
         st.stop()
 
     try:
         corpus = load_corpus(corpus_stamp())
     except FileNotFoundError as e:
-        st.error(f"找不到語料 CSV：{e}。請將 `label1_set_v2.csv` 放於本資料夾，或使用專案內驗證集路徑。")
+        st.error(f"找不到语料 CSV：{e}。请将 `label1_set_v2.csv` 放于本资料夹，或使用专案内验证集路径。")
         st.stop()
 
     l1_df = load_l1_guide()
@@ -293,15 +359,15 @@ def main():
     l2_display_to_id = {d: lid for d, lid in zip(l2_display, l2_ids)}
     l2_id_to_display = {lid: d for d, lid in l2_display_to_id.items()}
 
-    st.sidebar.header("標註者")
+    st.sidebar.header("标注者")
     annotator_name = st.sidebar.text_input(
-        "姓名或代號",
+        "姓名或代号",
         value=st.session_state.get("framing_annotator", ""),
         key="framing_annotator_input",
-        placeholder="用於區分多人標註",
+        placeholder="用于区分多人标注",
     )
     if not annotator_name or not str(annotator_name).strip():
-        st.warning("請在側欄輸入姓名或代號後開始。")
+        st.warning("请在侧栏输入姓名或代号后开始。")
         st.stop()
     annotator_id = str(annotator_name).strip()
     st.session_state["framing_annotator"] = annotator_id
@@ -318,14 +384,14 @@ def main():
     my_rows: dict[str, dict[str, Any]] = st.session_state.framing_my_rows
 
     with st.sidebar:
-        st.header("篩選")
+        st.header("筛选")
         parties = sorted(corpus["party"].dropna().astype(str).unique().tolist())
         candidates = sorted(corpus["candidate"].dropna().astype(str).unique().tolist())
         stypes = sorted(corpus["source_type"].dropna().astype(str).unique().tolist())
         default_parties = [p for p in parties if p not in DEFAULT_HIDDEN_BATCHES] or parties
-        pf = st.multiselect("政黨", parties, default=default_parties)
-        cf = st.multiselect("候選人/發言主體", candidates, default=candidates)
-        sf = st.multiselect("來源類型", stypes, default=stypes)
+        pf = st.multiselect("政党", parties, default=default_parties)
+        cf = st.multiselect("候选人/发言主体", candidates, default=candidates)
+        sf = st.multiselect("来源类型", stypes, default=stypes)
         display_df = corpus[
             corpus["party"].astype(str).isin(pf)
             & corpus["candidate"].astype(str).isin(cf)
@@ -333,22 +399,22 @@ def main():
         ].copy()
         display_df = display_df.reset_index(drop=True)
 
-        jump = st.text_input("依 id 跳轉", placeholder="例如 10", key="jump_uid")
+        jump = st.text_input("依 id 跳转", placeholder="例如 10", key="jump_uid")
         if jump and jump.strip().isdigit():
             j = int(jump.strip())
             hit = display_df[display_df["id"] == j]
             if not hit.empty:
                 pos = int(hit.index[0])
-                if st.button("前往該句", key="btn_jump_uid"):
+                if st.button("前往该句", key="btn_jump_uid"):
                     st.session_state.force_nav_idx = pos
                     st.rerun()
             else:
-                st.caption("目前篩選下找不到此 id。")
+                st.caption("目前筛选下找不到此 id。")
 
         reviewed = set(my_rows.keys())
         total = len(display_df)
         done = sum(1 for _, r in display_df.iterrows() if str(int(r["id"])) in reviewed)
-        st.metric("本檢視範圍句數", total, f"已標 {done}")
+        st.metric("当前范围句数", total, f"已标 {done}")
 
         st.divider()
         if "framing_nav_idx" not in st.session_state:
@@ -364,16 +430,16 @@ def main():
             st.rerun()
 
     st.sidebar.divider()
-    with st.sidebar.expander("Codebook 速查（側欄）", expanded=False):
-        q1 = st.selectbox("看 L1 定義", l1_display, key="sidebar_l1_peek")
+    with st.sidebar.expander("Codebook 速查（侧栏）", expanded=False):
+        q1 = st.selectbox("看 L1 定义", l1_display, key="sidebar_l1_peek")
         g1p = l1_df[l1_df["label_id"] == l1_display_to_id[q1]].iloc[0]
         st.caption(str(g1p.get("core_definition", "")))
-        q2 = st.selectbox("看 L2 定義", l2_display, key="sidebar_l2_peek")
+        q2 = st.selectbox("看 L2 定义", l2_display, key="sidebar_l2_peek")
         g2p = l2_df[l2_df["label_id"] == l2_display_to_id[q2]].iloc[0]
         st.caption(str(g2p.get("core_definition", "")))
 
     if display_df.empty:
-        st.warning("篩選後無資料。")
+        st.warning("筛选后无数据。")
         st.stop()
 
     idx = int(st.session_state.framing_nav_idx)
@@ -385,37 +451,34 @@ def main():
 
     ref_l1 = row.get("L1_label_v2", "")
     ref_l2 = parse_pipe_labels(row.get("L2_labels", ""))
-    ref_l2_s = "、".join(ref_l2) if ref_l2 else "（驗證集未填 L2）"
+    ref_l2_s = "、".join(ref_l2) if ref_l2 else "（验证集未填 L2）"
 
     st.subheader(f"第 {idx + 1} / {len(display_df)} 句 · id={uid} · {row.get('candidate', '')} / {row.get('party', '')}")
 
     meta = f"{row.get('source_type', '')} · {row.get('date', '')}"
     st.caption(meta)
 
-    sentence_text = row.get("sentence", "")
-    if isinstance(sentence_text, str):
-        sentence_text = html.unescape(sentence_text)
-    st.info(sentence_text)
+    render_item(row.get("sentence_display", ""))
 
     if SHOW_REFERENCE:
-        with st.expander("驗證集參考標籤（校對用，非必須一致）", expanded=False):
-            st.write(f"**L1：** {ref_l1 if pd.notna(ref_l1) and str(ref_l1).strip() else '（無）'}")
+        with st.expander("验证集参考标签（校对用，非必须一致）", expanded=False):
+            st.write(f"**L1：** {ref_l1 if pd.notna(ref_l1) and str(ref_l1).strip() else '（无）'}")
             st.write(f"**L2：** {ref_l2_s}")
 
     saved = my_rows.get(uid_s, {})
     default_l1 = str(saved.get("l1_label", "")).strip()
     default_l1_idx = l1_ids.index(default_l1) if default_l1 in l1_ids else 0
-    sel_l1_display = st.selectbox("L1 主框架（擇一）", l1_display, index=default_l1_idx, key=f"l1_{key_suffix}")
+    sel_l1_display = st.selectbox("L1 主框架（择一）", l1_display, index=default_l1_idx, key=f"l1_{key_suffix}")
     sel_l1 = l1_display_to_id[sel_l1_display]
 
     with st.expander("目前 L1 的 codebook 全文", expanded=False):
         g1 = l1_df[l1_df["label_id"] == sel_l1].iloc[0]
         st.markdown(f"### {g1['label_id']} {g1['label_cn']}")
         for col, title in [
-            ("core_definition", "核心定義"),
-            ("inclusion_criteria", "納入"),
+            ("core_definition", "核心定义"),
+            ("inclusion_criteria", "纳入"),
             ("exclusion_criteria", "排除"),
-            ("boundary_test", "邊界測試"),
+            ("boundary_test", "边界测试"),
         ]:
             if col in g1.index and pd.notna(g1[col]) and str(g1[col]).strip():
                 st.markdown(f"**{title}**")
@@ -424,27 +487,27 @@ def main():
     prev_l2 = parse_pipe_labels(saved.get("l2_labels", ""))
     prev_l2_display = [l2_id_to_display[x] for x in prev_l2 if x in l2_id_to_display]
     sel_l2_display = st.multiselect(
-        "L2 子框架（可複選，無則留空）",
+        "L2 子框架（可复选，无则留空）",
         l2_display,
         default=prev_l2_display,
         key=f"l2_{key_suffix}",
     )
     sel_l2_ids = sorted({l2_display_to_id[d] for d in sel_l2_display})
 
-    with st.expander("已選 L2 的 codebook 摘要", expanded=False):
+    with st.expander("已选 L2 的 codebook 摘要", expanded=False):
         for lid in sel_l2_ids:
             g2 = l2_df[l2_df["label_id"] == lid].iloc[0]
             st.markdown(f"**{lid}** {g2['label_cn']}")
             st.caption(str(g2.get("core_definition", "")))
 
-    unsure = st.checkbox("標註不確定（仍會儲存）", value=bool(saved.get("unsure", False)), key=f"unsure_{key_suffix}")
+    unsure = st.checkbox("标注不确定（仍会保存）", value=bool(saved.get("unsure", False)), key=f"unsure_{key_suffix}")
 
     st.divider()
     if str(row.get("party", "")) in NO_PEER_NOTES_BATCHES:
-        st.caption("本批次為獨立盲標：互助筆記已關閉。共識討論前，請勿與其他標註者討論本批次的任何句子。")
+        st.caption("本批次为独立盲标：互助笔记已关闭。共识讨论前，请勿与其他标注者讨论本批次的任何句子。")
     else:
-        st.markdown("### 互助筆記")
-        st.caption("同一句上其他標註者可見；用於邊界案例討論。")
+        st.markdown("### 互助笔记")
+        st.caption("同一句上其他标注者可见；用于边界案例讨论。")
         notes = load_peer_notes(uid)
         if notes:
             for n in reversed(notes):
@@ -453,19 +516,19 @@ def main():
                 st.markdown(f"**{who}** · `{when}`")
                 st.write(n.get("body", ""))
         else:
-            st.info("尚無筆記。")
+            st.info("尚无笔记。")
 
-        note_body = st.text_area("新增筆記（公開給團隊）", key=f"note_draft_{key_suffix}", height=68)
-        if st.button("發佈筆記", key=f"note_post_{key_suffix}"):
+        note_body = st.text_area("新增笔记（公开给团队）", key=f"note_draft_{key_suffix}", height=68)
+        if st.button("发布笔记", key=f"note_post_{key_suffix}"):
             if note_body.strip():
                 try:
                     insert_peer_note(uid, annotator_id, note_body)
-                    st.success("已發佈")
+                    st.success("已发布")
                     st.rerun()
                 except Exception as e:
-                    st.error(f"失敗：{e}")
+                    st.error(f"失败：{e}")
             else:
-                st.warning("請輸入內容。")
+                st.warning("请输入内容。")
 
     def _save(and_next: bool):
         upsert_framing_annotation(annotator_id, uid, sel_l1, sel_l2_ids, unsure)
@@ -477,35 +540,35 @@ def main():
     st.divider()
     c1, c2 = st.columns(2)
     with c1:
-        if st.button("儲存（停留本句）", key=f"save_stay_{key_suffix}"):
+        if st.button("保存（停留本句）", key=f"save_stay_{key_suffix}"):
             try:
                 _save(and_next=False)
             except Exception as e:
-                st.error(f"儲存失敗：{e}")
+                st.error(f"保存失败：{e}")
     with c2:
-        if st.button("儲存並下一句", key=f"save_next_{key_suffix}"):
+        if st.button("保存并下一句", key=f"save_next_{key_suffix}"):
             try:
                 _save(and_next=True)
             except Exception as e:
-                st.error(f"儲存失敗：{e}")
+                st.error(f"保存失败：{e}")
 
     st.divider()
     csv_out = build_export_csv(corpus, st.session_state.framing_my_rows, annotator_id)
     st.download_button(
-        "下載我的標註（CSV）",
+        "下载我的标注（CSV）",
         csv_out,
         file_name=f"framing_annotation_{annotator_id.replace(' ', '_')}.csv",
         mime="text/csv",
     )
 
-    with st.expander("預覽：我的標註（最近 50 筆）"):
+    with st.expander("预览：我的标注（最近 50 笔）"):
         recs = []
         for k, v in st.session_state.framing_my_rows.items():
             recs.append({"utterance_id": k, **v})
         if recs:
             st.dataframe(pd.DataFrame(recs).tail(50), width="stretch")
         else:
-            st.info("尚無標註")
+            st.info("尚无标注")
 
 
 if __name__ == "__main__":
