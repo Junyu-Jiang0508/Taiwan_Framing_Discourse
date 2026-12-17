@@ -23,6 +23,9 @@ _BASE = os.path.dirname(os.path.abspath(__file__))
 # Reference (gold) labels are hidden from coders unless explicitly enabled for post-hoc review:
 # showing them during coding anchors the annotator and invalidates inter-coder reliability.
 SHOW_REFERENCE = os.environ.get("FRAMING_SHOW_REFERENCE", "0") == "1"
+# Batches coded blind (04_documents/prereg_gold3.md, section 3): peer notes are visible to every coder,
+# so for these batches they are neither shown nor accepted.
+NO_PEER_NOTES_BATCHES = {"GOLD3", "REVIEW"}
 CORPUS_FILE = os.path.join(_BASE, "label1_set_v2.csv")
 _CORPUS_FALLBACK = os.path.join(
     _BASE, "..", "01_data", "06_validation_sets", "04_validation_set_v2", "label1_set_v2.csv"
@@ -101,11 +104,17 @@ def get_supabase() -> Client:
     return create_client(creds[0], creds[1])
 
 
-@st.cache_data
-def load_corpus() -> pd.DataFrame:
+def corpus_stamp() -> tuple:
+    """Path, mtime and size of the corpus CSV: part of the cache key, so a pushed CSV is reloaded without a reboot."""
     path = CORPUS_FILE if os.path.exists(CORPUS_FILE) else _CORPUS_FALLBACK
     if not os.path.exists(path):
         raise FileNotFoundError(path)
+    return (path, os.path.getmtime(path), os.path.getsize(path))
+
+
+@st.cache_data
+def load_corpus(stamp: tuple) -> pd.DataFrame:
+    path = stamp[0]
     df = pd.read_csv(path, dtype={"id": "Int64"})
     df = df.rename(columns=lambda c: c.strip() if isinstance(c, str) else c)
     return df.reset_index(drop=True)
@@ -265,7 +274,7 @@ def main():
         st.stop()
 
     try:
-        corpus = load_corpus()
+        corpus = load_corpus(corpus_stamp())
     except FileNotFoundError as e:
         st.error(f"找不到語料 CSV：{e}。請將 `label1_set_v2.csv` 放於本資料夾，或使用專案內驗證集路徑。")
         st.stop()
@@ -428,29 +437,32 @@ def main():
     unsure = st.checkbox("標註不確定（仍會儲存）", value=bool(saved.get("unsure", False)), key=f"unsure_{key_suffix}")
 
     st.divider()
-    st.markdown("### 互助筆記")
-    st.caption("同一句上其他標註者可見；用於邊界案例討論。")
-    notes = load_peer_notes(uid)
-    if notes:
-        for n in reversed(notes):
-            who = n.get("annotator_id", "?")
-            when = n.get("created_at", "")
-            st.markdown(f"**{who}** · `{when}`")
-            st.write(n.get("body", ""))
+    if str(row.get("party", "")) in NO_PEER_NOTES_BATCHES:
+        st.caption("本批次為獨立盲標：互助筆記已關閉。共識討論前，請勿與其他標註者討論本批次的任何句子。")
     else:
-        st.info("尚無筆記。")
-
-    note_body = st.text_area("新增筆記（公開給團隊）", key=f"note_draft_{key_suffix}", height=68)
-    if st.button("發佈筆記", key=f"note_post_{key_suffix}"):
-        if note_body.strip():
-            try:
-                insert_peer_note(uid, annotator_id, note_body)
-                st.success("已發佈")
-                st.rerun()
-            except Exception as e:
-                st.error(f"失敗：{e}")
+        st.markdown("### 互助筆記")
+        st.caption("同一句上其他標註者可見；用於邊界案例討論。")
+        notes = load_peer_notes(uid)
+        if notes:
+            for n in reversed(notes):
+                who = n.get("annotator_id", "?")
+                when = n.get("created_at", "")
+                st.markdown(f"**{who}** · `{when}`")
+                st.write(n.get("body", ""))
         else:
-            st.warning("請輸入內容。")
+            st.info("尚無筆記。")
+
+        note_body = st.text_area("新增筆記（公開給團隊）", key=f"note_draft_{key_suffix}", height=68)
+        if st.button("發佈筆記", key=f"note_post_{key_suffix}"):
+            if note_body.strip():
+                try:
+                    insert_peer_note(uid, annotator_id, note_body)
+                    st.success("已發佈")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"失敗：{e}")
+            else:
+                st.warning("請輸入內容。")
 
     def _save(and_next: bool):
         upsert_framing_annotation(annotator_id, uid, sel_l1, sel_l2_ids, unsure)
