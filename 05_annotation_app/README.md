@@ -8,6 +8,10 @@
 - `label1_set_v2.csv`（標註語料）
 - `codebooks/01_annotation_guide_label1_v9.csv`、`codebooks/02_annotation_guide_label2_v10.csv`
 
+## 简体显示
+
+App 以简体字显示句子与码本，读的是预先生成的 `display_zhs.csv` 与 `codebooks/*_zhs.csv`（原繁体文件不变，存储的仍是标签编号）。改动 `label1_set_v2.csv` 或码本后，在本机运行 `python3 build_display_zhs.py`（需要 `pip install opencc-python-reimplemented`）再一起提交；没有对应简体行的句子会显示原文。
+
 ## Supabase
 
 1. 在 Supabase SQL Editor 執行 `supabase_schema.sql`。

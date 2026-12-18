@@ -20,20 +20,6 @@ import pandas as pd
 import streamlit as st
 from supabase import Client, create_client
 
-# Display-only conversion to Simplified characters (OpenCC tw2s: character level, no vocabulary substitution).
-# The corpus and codebook files stay in Traditional; stored labels are ids, so nothing saved changes.
-try:
-    from opencc import OpenCC
-
-    _TO_SIMPLIFIED = OpenCC("tw2s")
-except Exception:  # package missing: show the original script rather than fail
-    _TO_SIMPLIFIED = None
-
-
-def to_simplified(s: Any) -> Any:
-    if _TO_SIMPLIFIED is None or not isinstance(s, str):
-        return s
-    return _TO_SIMPLIFIED.convert(s)
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
 # Reference (gold) labels are hidden from coders unless explicitly enabled for post-hoc review:
@@ -49,6 +35,11 @@ _CORPUS_FALLBACK = os.path.join(
     _BASE, "..", "01_data", "06_validation_sets", "04_validation_set_v2", "label1_set_v2.csv"
 )
 # Coders see the same codebook version the LLM annotator used (L1 v9.1 / L2 v10.1, 2026-10-18).
+# Coders read Simplified-character copies made by build_display_zhs.py (OpenCC tw2s, character level);
+# the Traditional originals stay canonical and stored labels are ids, so nothing saved depends on them.
+DISPLAY_FILE = os.path.join(_BASE, "display_zhs.csv")
+_L1_ZHS = os.path.join(_BASE, "codebooks", "01_annotation_guide_label1_v9.1_zhs.csv")
+_L2_ZHS = os.path.join(_BASE, "codebooks", "02_annotation_guide_label2_v10.1_zhs.csv")
 _L1_BUNDLE = os.path.join(_BASE, "codebooks", "01_annotation_guide_label1_v9.1.csv")
 _L1_MONO = os.path.join(_BASE, "..", "01_data", "05_labels_guidance", "01_annotation_guide_label1_v9.csv")
 _L2_BUNDLE = os.path.join(_BASE, "codebooks", "02_annotation_guide_label2_v10.1.csv")
@@ -127,7 +118,8 @@ def corpus_stamp() -> tuple:
     path = CORPUS_FILE if os.path.exists(CORPUS_FILE) else _CORPUS_FALLBACK
     if not os.path.exists(path):
         raise FileNotFoundError(path)
-    return (path, os.path.getmtime(path), os.path.getsize(path))
+    disp = (os.path.getmtime(DISPLAY_FILE), os.path.getsize(DISPLAY_FILE)) if os.path.exists(DISPLAY_FILE) else None
+    return (path, os.path.getmtime(path), os.path.getsize(path), disp)
 
 
 @st.cache_data
@@ -136,27 +128,25 @@ def load_corpus(stamp: tuple) -> pd.DataFrame:
     df = pd.read_csv(path, dtype={"id": "Int64"})
     df = df.rename(columns=lambda c: c.strip() if isinstance(c, str) else c)
     # what coders read; the original `sentence` column is kept for the export
-    df["sentence_display"] = df["sentence"].map(lambda s: to_simplified(html.unescape(s)) if isinstance(s, str) else s)
+    original = df["sentence"].map(lambda s: html.unescape(s) if isinstance(s, str) else s)
+    if os.path.exists(DISPLAY_FILE):
+        zhs = pd.read_csv(DISPLAY_FILE, dtype={"id": "Int64"}).drop_duplicates("id").set_index("id")["sentence_zhs"]
+        df["sentence_display"] = df["id"].map(zhs).where(lambda x: x.notna(), original)
+    else:
+        df["sentence_display"] = original
     return df.reset_index(drop=True)
-
-
-def _simplify_guide(df: pd.DataFrame) -> pd.DataFrame:
-    for col in df.columns:
-        if col != "label_id" and (pd.api.types.is_object_dtype(df[col]) or pd.api.types.is_string_dtype(df[col])):
-            df[col] = df[col].map(to_simplified)
-    return df
 
 
 @st.cache_data
 def load_l1_guide() -> pd.DataFrame:
-    path = _first_existing(_L1_BUNDLE, _L1_MONO)
-    return _simplify_guide(pd.read_csv(path))
+    path = _first_existing(_L1_ZHS, _L1_BUNDLE, _L1_MONO)
+    return pd.read_csv(path)
 
 
 @st.cache_data
 def load_l2_guide() -> pd.DataFrame:
-    path = _first_existing(_L2_BUNDLE, _L2_MONO)
-    return _simplify_guide(pd.read_csv(path))
+    path = _first_existing(_L2_ZHS, _L2_BUNDLE, _L2_MONO)
+    return pd.read_csv(path)
 
 
 _SEGMENT_TAG = re.compile(r"【(前文|本句|後文|后文)[^】]*】")
