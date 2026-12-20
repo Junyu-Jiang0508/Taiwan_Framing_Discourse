@@ -25,11 +25,12 @@ _BASE = os.path.dirname(os.path.abspath(__file__))
 # Reference (gold) labels are hidden from coders unless explicitly enabled for post-hoc review:
 # showing them during coding anchors the annotator and invalidates inter-coder reliability.
 SHOW_REFERENCE = os.environ.get("FRAMING_SHOW_REFERENCE", "0") == "1"
-# Batches coded blind (04_documents/prereg_gold3.md, section 3): peer notes are visible to every coder,
-# so for these batches they are neither shown nor accepted.
-NO_PEER_NOTES_BATCHES = {"GOLD3", "REVIEW"}
-# Finished batches still in the corpus but left out of the default filter (they can be ticked back on).
-DEFAULT_HIDDEN_BATCHES = {"ARB"}
+# Batches coded blind (04_documents/prereg_gold3.md, section 3; 04_documents/typical_gold_plan.md):
+# peer notes are visible to every coder, so for these batches they are neither shown nor accepted.
+NO_PEER_NOTES_BATCHES = {"GOLD3", "REVIEW", "TYPICAL"}
+# Finished or paused batches still in the corpus but left out of the default filter (they can be ticked back on).
+# GOLD3 is paused (typical_gold_plan.md): its 697 sampled sentences are kept uncoded for a later evaluation.
+DEFAULT_HIDDEN_BATCHES = {"ARB", "GOLD3"}
 CORPUS_FILE = os.path.join(_BASE, "label1_set_v2.csv")
 _CORPUS_FALLBACK = os.path.join(
     _BASE, "..", "01_data", "06_validation_sets", "04_validation_set_v2", "label1_set_v2.csv"
@@ -457,22 +458,30 @@ def main():
 
     saved = my_rows.get(uid_s, {})
     default_l1 = str(saved.get("l1_label", "")).strip()
-    default_l1_idx = l1_ids.index(default_l1) if default_l1 in l1_ids else 0
-    sel_l1_display = st.selectbox("L1 主框架（择一）", l1_display, index=default_l1_idx, key=f"l1_{key_suffix}")
-    sel_l1 = l1_display_to_id[sel_l1_display]
+    # no preselected L1: an unsaved sentence used to default to L1-01, so "not coded" was stored as L1-01
+    default_l1_idx = l1_ids.index(default_l1) if default_l1 in l1_ids else None
+    sel_l1_display = st.selectbox(
+        "L1 主框架（择一；L2 为空时可不选）",
+        l1_display,
+        index=default_l1_idx,
+        placeholder="请选择 L1",
+        key=f"l1_{key_suffix}",
+    )
+    sel_l1 = l1_display_to_id[sel_l1_display] if sel_l1_display is not None else ""
 
-    with st.expander("目前 L1 的 codebook 全文", expanded=False):
-        g1 = l1_df[l1_df["label_id"] == sel_l1].iloc[0]
-        st.markdown(f"### {g1['label_id']} {g1['label_cn']}")
-        for col, title in [
-            ("core_definition", "核心定义"),
-            ("inclusion_criteria", "纳入"),
-            ("exclusion_criteria", "排除"),
-            ("boundary_test", "边界测试"),
-        ]:
-            if col in g1.index and pd.notna(g1[col]) and str(g1[col]).strip():
-                st.markdown(f"**{title}**")
-                st.write(str(g1[col]))
+    if sel_l1:
+        with st.expander("目前 L1 的 codebook 全文", expanded=False):
+            g1 = l1_df[l1_df["label_id"] == sel_l1].iloc[0]
+            st.markdown(f"### {g1['label_id']} {g1['label_cn']}")
+            for col, title in [
+                ("core_definition", "核心定义"),
+                ("inclusion_criteria", "纳入"),
+                ("exclusion_criteria", "排除"),
+                ("boundary_test", "边界测试"),
+            ]:
+                if col in g1.index and pd.notna(g1[col]) and str(g1[col]).strip():
+                    st.markdown(f"**{title}**")
+                    st.write(str(g1[col]))
 
     prev_l2 = parse_pipe_labels(saved.get("l2_labels", ""))
     prev_l2_display = [l2_id_to_display[x] for x in prev_l2 if x in l2_id_to_display]
@@ -521,6 +530,9 @@ def main():
                 st.warning("请输入内容。")
 
     def _save(and_next: bool):
+        if sel_l2_ids and not sel_l1:
+            st.warning("已选 L2 子框架，请先选择 L1 主框架再保存。")
+            return
         upsert_framing_annotation(annotator_id, uid, sel_l1, sel_l2_ids, unsure)
         st.session_state.framing_my_rows = load_my_framing_rows(annotator_id)
         if and_next:
